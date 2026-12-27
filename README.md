@@ -23,7 +23,7 @@ $ $EDITOR .env
 # もし使っているエディタが環境変数マスキングをサポートしている場合は
 # コメントが読めなくなるため、一旦外してください。
 CS_USER= # Coreserverでのユーザー名
-SERVER= # Coreserverで自分に割り当てられたサーバーの FQDN 例えば、mNN.coreserver.jp NNは数値、mはプランによって変化します
+CS_SERVER= # Coreserverで自分に割り当てられたサーバーの FQDN 例えば、mNN.coreserver.jp NNは数値、mはプランによって変化します
 API_KEY= # コントロールパネルから取得したAPI Key
 ```
 
@@ -61,6 +61,8 @@ $ poetry run python main.py
 ```log
 [2024/09/02 00:00:15] Successfully sent API request for SSH permission
 ```
+
+失敗した場合は理由を `err.log` に記録し、5分間隔で最大3回まで試行します。
 
 もし `err.log` に何らかの出力があった場合は `.env` ファイルや、
 当サーバから対象Coreserverへの可用性を確認してください。

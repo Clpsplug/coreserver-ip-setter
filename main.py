@@ -1,5 +1,8 @@
+import ipaddress
+import json
 import os
 import sys
+import time
 from typing import NotRequired, TypedDict
 
 import dotenv
@@ -10,6 +13,18 @@ dotenv.load_dotenv(os.path.join(".", ".env"))
 
 api_endpoint = "https://api.coreserver.jp"
 access_request_url = "/v1/tool/ssh_ip_allow"
+
+# Coreserver is a shared server, so keep the retries few and far between.
+MAX_ATTEMPTS = 3
+RETRY_WAIT_SECONDS = 5 * 60
+# (connect, read) in seconds
+REQUEST_TIMEOUT = (10, 30)
+
+REQUIRED_ENV = ("CS_USER", "CS_SERVER", "API_KEY")
+
+
+class RegistrationError(Exception):
+    """Coreserver answered, but did not accept the request."""
 
 
 class ResultJson(TypedDict):
@@ -29,53 +44,74 @@ def date_stamp() -> str:
     return now.strftime("%Y/%m/%d %H:%M:%S")
 
 
-def main() -> int:
-    ip = requests.get("https://api.ipify.org").content.decode("utf8")
+def log(file_name: str, message: str) -> None:
+    with open(file_name, "a", encoding="utf8") as fp:
+        fp.write(f"[{date_stamp()}] {message}\n")
+
+
+def log_error(message: str) -> None:
+    print(message, file=sys.stderr)
+    log("err.log", message)
+
+
+def get_own_ip() -> str:
+    response = requests.get("https://api.ipify.org", timeout=REQUEST_TIMEOUT)
+    response.raise_for_status()
+    # Raises ValueError if we got anything other than an IP address.
+    return str(ipaddress.ip_address(response.text.strip()))
+
+
+def register_ip() -> None:
     body = {
-        "account": os.environ.get("CS_USER"),
-        "server_name": os.environ.get("CS_SERVER"),
-        "api_secret_key": os.environ.get("API_KEY"),
-        "param[addr]": ip,
+        "account": os.environ["CS_USER"],
+        "server_name": os.environ["CS_SERVER"],
+        "api_secret_key": os.environ["API_KEY"],
+        "param[addr]": get_own_ip(),
     }
 
     response = requests.post(
         api_endpoint + access_request_url,
-        data=dict(body),
+        data=body,
+        timeout=REQUEST_TIMEOUT,
     )
+    response.raise_for_status()
 
     # WTF: Coreserver's HTTP status code is always 200,
     #      but the actual status code is within the JSON.
     result: ResultJson = response.json()
-    if result["status_code"] != 200:
-        print(
-            (
-                "Unexpected response from server!\n"
-                f"Error target: {result.get('error_target', '')}, "
-                f"Error message: {result.get('error_message', '')}, "
-                f"Error code: {result.get('error_code', '')}"
-            ),
-            file=sys.stderr,
+    if not isinstance(result, dict) or result.get("status_code") != 200:
+        # Pick the fields by name so that nothing unexpected gets logged.
+        fields = ResultJson.__annotations__
+        detail = (
+            {k: result[k] for k in fields if k in result}
+            if isinstance(result, dict)
+            else type(result).__name__
         )
-        with open("err.log", "a") as fp:
-            import json
+        raise RegistrationError(json.dumps(detail, ensure_ascii=False))
 
-            fp.write(
-                (
-                    f"[{date_stamp()}] API request failure: "
-                    f"{json.dumps(result.__dict__)}\n"
-                )
-            )
+
+def main() -> int:
+    missing = [name for name in REQUIRED_ENV if not os.environ.get(name)]
+    if missing:
+        log_error(f"Missing settings in .env: {', '.join(missing)}")
         return 1
 
-    with open("run.log", "a") as fp:
-        fp.write(
-            (
-                f"[{date_stamp()}] "
-                "Successfully sent API request for SSH permission\n"
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            register_ip()
+        # requests' own errors (including broken JSON) are RequestException;
+        # ValueError means that we could not get a valid IP address.
+        except (requests.RequestException, RegistrationError, ValueError) as e:
+            log_error(
+                f"Attempt {attempt}/{MAX_ATTEMPTS} failure: " f"{type(e).__name__}: {e}"
             )
-        )
+            if attempt < MAX_ATTEMPTS:
+                time.sleep(RETRY_WAIT_SECONDS)
+        else:
+            log("run.log", "Successfully sent API request for SSH permission")
+            return 0
 
-    return 0
+    return 1
 
 
 if __name__ == "__main__":
