@@ -25,6 +25,7 @@ $ $EDITOR .env
 CS_USER= # Coreserverでのユーザー名
 CS_SERVER= # Coreserverで自分に割り当てられたサーバーの FQDN 例えば、mNN.coreserver.jp NNは数値、mはプランによって変化します
 API_KEY= # コントロールパネルから取得したAPI Key
+HEALTHCHECK_URL= # 任意。失敗通知用のPing URL（「失敗時の通知」を参照）
 ```
 
 > [!CAUTION]
@@ -90,3 +91,39 @@ crontabに登録する際は次のような記述が良いでしょう。 `/path
 > 上記のCrontabでは一週間ごと(月曜)に実行されます。
 > また、30日ごとにIP許可はリセットされるため、
 > それ以上の間隔で実行されないようにご注意ください。
+
+## 失敗時の通知
+
+`HEALTHCHECK_URL` を設定すると、実行のたびに結果を [Healthchecks.io](https://healthchecks.io) へ報告します。
+次のどちらの場合も、Healthchecks.io から通知が届きます。
+
+- 登録に3回とも失敗した、または設定が不足していた場合
+- 予定の時刻になっても報告が来ない場合（cronやサーバの停止など、スクリプトが動かなかった場合を含む）
+
+準備の手順は次の通りです。
+
+1. Healthchecks.io でCheckを作成し、スケジュールを次のように設定します。
+   - Schedule: Cron、`0 0 * * 1`
+   - Time Zone: cronが動くサーバのタイムゾーン（例: `Asia/Tokyo`）
+   - Grace Time: 1時間（再試行に最大15分ほどかかるため）
+2. Checkの通知先（メールなど）が有効になっていることを確認します。
+3. CheckのPing URLを `.env` の `HEALTHCHECK_URL` に設定します。
+
+通知が届くことは、Coreserverへアクセスせずに確認できます。Checkが「down」になり、通知が届けば成功です。
+```console
+$ curl https://hc-ping.com/自分のID/fail
+```
+
+> [!CAUTION]
+> Ping URLを知っている人は誰でも結果を報告できてしまうため、公開しないでください。
+
+送信するのは成功か失敗かだけです。失敗の理由は `err.log` を確認してください。
+報告自体に失敗した場合も `err.log` に記録しますが、IPの登録結果には影響しません。
+
+## テスト
+
+ローカルの偽サーバだけを使い、Coreserverへはアクセスしません。
+
+```console
+$ poetry run python -m unittest
+```
