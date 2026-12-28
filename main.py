@@ -90,11 +90,31 @@ def register_ip() -> None:
         raise RegistrationError(json.dumps(detail, ensure_ascii=False))
 
 
-def main() -> int:
+def notify_monitor(succeeded: bool) -> None:
+    """Report the result to the monitor, which alerts on failure or silence."""
+    url = os.environ.get("HEALTHCHECK_URL", "").strip().rstrip("/")
+    if not url:
+        print("HEALTHCHECK_URL is not set; nobody gets alerted.", file=sys.stderr)
+        return
+
+    try:
+        response = requests.get(
+            url if succeeded else url + "/fail", timeout=REQUEST_TIMEOUT
+        )
+        response.raise_for_status()
+        # The monitor answers 200 even for an unknown URL; the body tells.
+        if response.text.strip() != "OK":
+            raise ValueError("unexpected answer")
+    except (requests.RequestException, ValueError) as e:
+        # Leave the message out, as it can contain the URL, which is a secret.
+        log_error(f"Could not report to the monitor: {type(e).__name__}")
+
+
+def register_with_retries() -> bool:
     missing = [name for name in REQUIRED_ENV if not os.environ.get(name)]
     if missing:
         log_error(f"Missing settings in .env: {', '.join(missing)}")
-        return 1
+        return False
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
@@ -109,9 +129,19 @@ def main() -> int:
                 time.sleep(RETRY_WAIT_SECONDS)
         else:
             log("run.log", "Successfully sent API request for SSH permission")
-            return 0
+            return True
 
-    return 1
+    return False
+
+
+def main() -> int:
+    succeeded = False
+    try:
+        succeeded = register_with_retries()
+    finally:
+        # Also reached on an unexpected crash.
+        notify_monitor(succeeded)
+    return 0 if succeeded else 1
 
 
 if __name__ == "__main__":
